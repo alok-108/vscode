@@ -597,6 +597,7 @@ export class McpHTTPHandle extends Disposable {
 	 */
 	private async _attachStreamableBackchannel() {
 		let lastEventId: string | undefined;
+		let reconnectionTime: number | undefined;
 		let canReconnectAt: number | undefined;
 		for (let retry = 0; !this._store.isDisposed; retry++) {
 			if (canReconnectAt !== undefined) {
@@ -651,9 +652,6 @@ export class McpHTTPHandle extends Disposable {
 				if (event.type === 'message' && event.data) {
 					this._proxy.$onDidReceiveMessage(this._id, event.data);
 				}
-				if (event.id) {
-					lastEventId = event.id;
-				}
 			});
 
 			try {
@@ -662,9 +660,12 @@ export class McpHTTPHandle extends Disposable {
 				this._log(LogLevel.Info, `Error reading from async stream, we will reconnect: ${e}`);
 			}
 
-			// Read the delay from the parser since a server can send `retry` on its own,
-			// without an event, before it closes the stream. It counts from the disconnect.
-			const reconnectionTime = parser.getReconnectionTime();
+			// Read these from the parser since a server can send `id` or `retry` in a block
+			// without data, which dispatches no event. As with an `EventSource`, both carry
+			// over to later connections, so keep the old value if this stream had none.
+			// The delay counts from the disconnect.
+			lastEventId = parser.getLastEventId() ?? lastEventId;
+			reconnectionTime = parser.getReconnectionTime() ?? reconnectionTime;
 			if (reconnectionTime) {
 				canReconnectAt = Date.now() + reconnectionTime;
 			}

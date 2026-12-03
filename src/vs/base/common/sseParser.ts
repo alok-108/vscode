@@ -53,6 +53,7 @@ export class SSEParser {
 	private eventTypeBuffer = '';
 	private currentEventId?: string;
 	private lastEventIdBuffer?: string;
+	private lastEventId?: string;
 	private reconnectionTime?: number;
 	private buffer: Uint8Array[] = [];
 	private endedOnCR = false;
@@ -68,10 +69,12 @@ export class SSEParser {
 	}
 
 	/**
-	 * Gets the last event ID received by this parser.
+	 * Gets the last event ID received by this parser. Like the last event ID of an
+	 * `EventSource`, it is set when a block ends, including a block with no `data`,
+	 * and an empty `id` field sets it to the empty string.
 	 */
 	public getLastEventId(): string | undefined {
-		return this.lastEventIdBuffer;
+		return this.lastEventId;
 	}
 	/**
 	 * Gets the reconnection time in milliseconds, if one was specified by the server.
@@ -198,6 +201,9 @@ export class SSEParser {
 	 * Dispatches the event based on the current buffer states.
 	 */
 	private dispatchEvent(): void {
+		// Set the last event ID before the data check, so a block without data still sets it
+		this.lastEventId = this.lastEventIdBuffer;
+
 		// If the data buffer is empty, reset the buffers and return
 		if (this.dataBuffer === '') {
 			this.dataBuffer = '';

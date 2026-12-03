@@ -180,25 +180,36 @@ suite('ExtHostMcp', () => {
 	suite('McpHTTPHandle backchannel reconnection', () => {
 		teardown(() => sinon.restore());
 
-		test('waits for a retry delay which was sent without an event', async () => {
+		interface IBackchannelConnection {
+			readonly at: number;
+			readonly lastEventId: string | undefined;
+		}
+
+		/**
+		 * Opens the backchannel, which reads each of `streams` in turn, closing the
+		 * stream after its text, and is then refused. Returns the connection attempts.
+		 */
+		async function runBackchannel(streams: readonly string[], durationMs: number): Promise<IBackchannelConnection[]> {
 			const clock = sinon.useFakeTimers();
-			const connections: number[] = [];
+			const connections: IBackchannelConnection[] = [];
 			const proxy = Object.assign(new class extends mock<MainThreadMcpShape>() {
 				override $onDidChangeState(): void { }
 				override $onDidPublishLog(): void { }
+				override $onDidReceiveMessage(): void { }
 			}, { async $checkMcpServerAllowed() { return undefined; } });
 			const handle = store.add(new class extends McpHTTPHandle {
 				protected override async _fetchInternal(_url: string, init?: CommonRequestInit): Promise<CommonResponse> {
 					if (init?.method !== 'GET') {
 						return createMockResponse({ status: 202 });
 					}
-					connections.push(Date.now());
-					if (connections.length > 1) {
+					const text = streams[connections.length];
+					connections.push({ at: Date.now(), lastEventId: init.headers['Last-Event-ID'] });
+					if (text === undefined) {
 						return createMockResponse({ status: 405 });
 					}
 					const body = new ReadableStream<Uint8Array>({
 						start: controller => {
-							controller.enqueue(new TextEncoder().encode('retry: 5000\n\n'));
+							controller.enqueue(new TextEncoder().encode(text));
 							controller.close();
 						}
 					});
@@ -207,9 +218,38 @@ suite('ExtHostMcp', () => {
 			}(1, { type: McpServerTransportType.HTTP, uri: URI.parse(TEST_MCP_URL), headers: [] }, proxy, store.add(new NullLogService())));
 
 			await handle.send(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }));
-			await clock.tickAsync(10_000);
+			await clock.tickAsync(durationMs);
+			return connections;
+		}
 
-			assert.deepStrictEqual(connections, [0, 5000]);
+		test('waits for a retry delay which was sent without an event', async () => {
+			const connections = await runBackchannel(['retry: 5000\n\n'], 10_000);
+
+			assert.deepStrictEqual(connections.map(c => c.at), [0, 5000]);
+		});
+
+		test('keeps a retry delay for later reconnections', async () => {
+			const connections = await runBackchannel(['retry: 5000\n\n', 'data: {}\n\n'], 20_000);
+
+			assert.deepStrictEqual(connections.map(c => c.at), [0, 5000, 10_000]);
+		});
+
+		test('sends the last event ID from a block without data', async () => {
+			const connections = await runBackchannel(['id: 42\n\n'], 10_000);
+
+			assert.deepStrictEqual(connections.map(c => c.lastEventId), [undefined, '42']);
+		});
+
+		test('keeps the last event ID across a stream which sends none', async () => {
+			const connections = await runBackchannel(['id: 7\ndata: {}\n\n', 'data: {}\n\n'], 10_000);
+
+			assert.deepStrictEqual(connections.map(c => c.lastEventId), [undefined, '7', '7']);
+		});
+
+		test('stops sending the last event ID once an empty id clears it', async () => {
+			const connections = await runBackchannel(['id: 7\ndata: {}\n\nid\ndata: {}\n\n'], 10_000);
+
+			assert.deepStrictEqual(connections.map(c => c.lastEventId), [undefined, undefined]);
 		});
 	});
 
